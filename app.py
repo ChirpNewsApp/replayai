@@ -1,37 +1,18 @@
 import os
-import json
 from flask import Flask, request, jsonify, render_template_string
-from openai import OpenAI
+from ollama import Client
 from ddgs import DDGS
 
 app = Flask(__name__)
-
-# Uses Vercel AI Gateway (change to any Free Tier model from vercel.com/ai-gateway/models)
-MODEL = "openai/gpt-4o-mini"
+MODEL = "qwen3:8b"
 
 SYSTEM_PROMPT = {
     "role": "system",
     "content": "You are a helpful, concise AI assistant. Use search_web whenever you need live, recent, or factual info you aren't sure about."
 }
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "search_web",
-            "description": "Search the internet for current events, live info, or facts.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "The search query"}
-                },
-                "required": ["query"],
-            },
-        },
-    }
-]
-
 def search_web(query: str) -> str:
+    """Search the internet for current events, live info, or facts."""
     try:
         results = DDGS().text(query, max_results=3)
         return str(results)[:2500]
@@ -44,14 +25,19 @@ HTML = """
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>My AI</title>
+  <title>My Ollama AI</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { background: #0f0f10; color: #ececec; display: flex; flex-direction: column; height: 100dvh; }
-    header { padding: 14px 20px; background: #18181b; border-bottom: 1px solid #27272a; display: flex; justify-content: space-between; align-items: center; }
+    header { padding: 14px 20px; background: #18181b; border-bottom: 1px solid #27272a; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     header h1 { font-size: 17px; font-weight: 600; }
+    .header-btns { display: flex; gap: 8px; }
     header button { background: #27272a; color: #d4d4d8; border: none; padding: 7px 13px; border-radius: 8px; cursor: pointer; font-size: 13px; }
     header button:hover { background: #3f3f46; color: #fff; }
+    #url-bar { display: none; padding: 10px 20px; background: #1f1f23; border-bottom: 1px solid #27272a; gap: 8px; justify-content: center; }
+    #url-bar.open { display: flex; }
+    #ollama-url { flex: 1; max-width: 520px; padding: 8px 12px; border-radius: 8px; border: 1px solid #3f3f46; background: #0f0f10; color: #fff; font-size: 13px; }
+    #save-url { padding: 8px 14px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
     #chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; max-width: 800px; width: 100%; margin: 0 auto; }
     .msg { max-width: 82%; padding: 12px 16px; border-radius: 16px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word; font-size: 15px; }
     .user { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
@@ -69,12 +55,20 @@ HTML = """
 </head>
 <body>
   <header>
-    <h1>My AI</h1>
-    <button onclick="clearChat()">New Chat</button>
+    <h1>My Ollama AI (qwen3:8b)</h1>
+    <div class="header-btns">
+      <button onclick="toggleUrlBar()">⚙️ Ollama URL</button>
+      <button onclick="clearChat()">New Chat</button>
+    </div>
   </header>
 
+  <div id="url-bar">
+    <input id="ollama-url" type="text" placeholder="Paste your https://...trycloudflare.com link here" />
+    <button id="save-url" onclick="saveUrl()">Save</button>
+  </div>
+
   <div id="chat">
-    <div class="msg ai">Hey! I'm powered by Vercel AI Gateway with live web search. Ask me anything!</div>
+    <div class="msg ai">Hey! I'm powered by your Mac's Ollama (infinite usage) + free web search. Click "⚙️ Ollama URL" at the top to paste your tunnel link if you haven't yet!</div>
   </div>
 
   <div id="input-area">
@@ -89,7 +83,22 @@ HTML = """
     const form = document.getElementById("form");
     const input = document.getElementById("input");
     const sendBtn = document.getElementById("send");
+    const urlBar = document.getElementById("url-bar");
+    const urlInput = document.getElementById("ollama-url");
     let history = [];
+
+    urlInput.value = localStorage.getItem("ollama_url") || "";
+
+    function toggleUrlBar() {
+      urlBar.classList.toggle("open");
+    }
+
+    function saveUrl() {
+      const val = urlInput.value.trim().replace(/\/$/, "");
+      localStorage.setItem("ollama_url", val);
+      urlBar.classList.remove("open");
+      addMessage("Saved Ollama URL! Ready to chat.", "ai");
+    }
 
     function addMessage(text, role, searches = []) {
       const div = document.createElement("div");
@@ -128,7 +137,10 @@ HTML = """
         const res = await fetch("/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ history: history.slice(-10) })
+          body: JSON.stringify({
+            history: history.slice(-10),
+            ollama_url: localStorage.getItem("ollama_url") || ""
+          })
         });
         const data = await res.json();
         loading.remove();
@@ -153,71 +165,39 @@ def index():
 
 @app.route("/chat", methods=["POST"])
 def chat():
-    # Automatically uses Vercel's built-in OIDC token when deployed on Vercel
-    token = (
-        request.headers.get("x-vercel-oidc-token")
-        or os.environ.get("AI_GATEWAY_API_KEY")
-        or os.environ.get("VERCEL_OIDC_TOKEN")
-    )
-    if not token:
+    data = request.json or {}
+    ollama_url = (data.get("ollama_url") or os.environ.get("OLLAMA_URL") or "").strip().rstrip("/")
+    if not ollama_url:
         return jsonify({
-            "reply": "Error: No Vercel token found. Make sure this is deployed on Vercel (or add AI_GATEWAY_API_KEY in Vercel Settings).",
+            "reply": "No Ollama URL connected yet! Run the tunnel on your Mac, then click '⚙️ Ollama URL' at the top and paste the https://...trycloudflare.com link.",
             "searched": []
         })
 
-    client = OpenAI(
-        api_key=token,
-        base_url="https://ai-gateway.vercel.sh/v1",
-    )
-
-    history = (request.json or {}).get("history", [])
+    client = Client(host=ollama_url)
+    history = data.get("history", [])
     messages = [SYSTEM_PROMPT] + history
     searched = []
 
     try:
-        response = client.chat.completions.create(
+        response = client.chat(
             model=MODEL,
             messages=messages,
-            tools=TOOLS,
-            tool_choice="auto",
+            tools=[search_web],
+            think=False,
         )
-        msg = response.choices[0].message
+        messages.append(response.message)
 
-        if msg.tool_calls:
-            messages.append({
-                "role": "assistant",
-                "content": msg.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ],
-            })
-
-            for tc in msg.tool_calls:
-                if tc.function.name == "search_web":
-                    args = json.loads(tc.function.arguments)
-                    q = args.get("query", "")
+        if response.message.tool_calls:
+            for tool in response.message.tool_calls:
+                if tool.function.name == "search_web":
+                    q = tool.function.arguments.get("query", "")
                     searched.append(q)
-                    result = search_web(q)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": result,
-                    })
+                    result = search_web(**tool.function.arguments)
+                    messages.append({"role": "tool", "content": result})
 
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-            )
-            msg = response.choices[0].message
+            response = client.chat(model=MODEL, messages=messages, think=False)
+            messages.append(response.message)
 
-        return jsonify({"reply": msg.content or "No response.", "searched": searched})
+        return jsonify({"reply": response.message.content or "No response.", "searched": searched})
     except Exception as e:
-        return jsonify({"reply": f"Error: {e}", "searched": searched})
+        return jsonify({"reply": f"Error talking to Ollama: {e}", "searched": searched})
