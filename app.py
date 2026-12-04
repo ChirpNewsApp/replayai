@@ -11,7 +11,7 @@ from flask import Flask, request, jsonify
 app = Flask(__name__)
 
 # Change this to your real site link so Wikipedia knows who is asking.
-SITE_URL = "https://your-site.vercel.app"
+SITE_URL = "https://replayai-nu.vercel.app"
 HEADERS = {"User-Agent": f"ReplayAI/1.0 ({SITE_URL})"}
 TIMEOUT = 5
 
