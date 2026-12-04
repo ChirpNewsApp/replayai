@@ -1,6 +1,8 @@
 import ast
 import html
+import math
 import operator
+import random
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -11,9 +13,8 @@ from ddgs import DDGS
 
 app = Flask(__name__)
 
-# Polite, unique User-Agent required by Wikipedia, GitHub, and Reddit ToS
 HEADERS = {
-    "User-Agent": "ReplayAI/2.0 (Replay Development; https://www.replaygg.xyz)"
+    "User-Agent": "ReplayAI/2.1 (Replay Development; https://www.replaygg.xyz)"
 }
 
 STOP_WORDS = {
@@ -27,7 +28,35 @@ STOP_WORDS = {
     "github", "reddit", "google", "news", "book", "books", "stackoverflow"
 }
 
-# --- 1. SAFE MATH SOLVER ---
+US_STATES = {
+    "al": "Alabama", "ak": "Alaska", "az": "Arizona", "ar": "Arkansas",
+    "ca": "California", "co": "Colorado", "ct": "Connecticut", "de": "Delaware",
+    "fl": "Florida", "ga": "Georgia", "hi": "Hawaii", "id": "Idaho",
+    "il": "Illinois", "in": "Indiana", "ia": "Iowa", "ks": "Kansas",
+    "ky": "Kentucky", "la": "Louisiana", "me": "Maine", "md": "Maryland",
+    "ma": "Massachusetts", "mi": "Michigan", "mn": "Minnesota", "ms": "Mississippi",
+    "mo": "Missouri", "mt": "Montana", "ne": "Nebraska", "nv": "Nevada",
+    "nh": "New Hampshire", "nj": "New Jersey", "nm": "New Mexico", "ny": "New York",
+    "nc": "North Carolina", "nd": "North Dakota", "oh": "Ohio", "ok": "Oklahoma",
+    "or": "Oregon", "pa": "Pennsylvania", "ri": "Rhode Island", "sc": "South Carolina",
+    "sd": "South Dakota", "tn": "Tennessee", "tx": "Texas", "ut": "Utah",
+    "vt": "Vermont", "va": "Virginia", "wa": "Washington", "wv": "West Virginia",
+    "wi": "Wisconsin", "wy": "Wyoming", "dc": "District of Columbia"
+}
+
+WMO_CODES = {
+    0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Foggy", 48: "Depositing rime fog",
+    51: "Light drizzle", 53: "Moderate drizzle", 55: "Dense drizzle",
+    61: "Light rain", 63: "Moderate rain", 65: "Heavy rain",
+    66: "Light freezing rain", 67: "Heavy freezing rain",
+    71: "Light snow", 73: "Moderate snow", 75: "Heavy snow", 77: "Snow grains",
+    80: "Light rain showers", 81: "Moderate rain showers", 82: "Heavy rain showers",
+    85: "Light snow showers", 86: "Heavy snow showers",
+    95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Severe thunderstorm with hail"
+}
+
+# --- 1. SAFE MATH & UNIT CONVERTER ---
 SAFE_OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -38,10 +67,74 @@ SAFE_OPS = {
     ast.USub: operator.neg,
 }
 
+def try_unit_conversion(text: str):
+    low = text.lower().strip().rstrip("?")
+    m = re.search(
+        r"(-?\d+(?:\.\d+)?)\s*(f|fahrenheit|c|celsius|miles?|mi|km|kilometers?|lbs?|pounds?|kg|kilograms?|ft|feet|meters?|m|inches?|in|cm)\s+(?:to|in)\s+(f|fahrenheit|c|celsius|miles?|mi|km|kilometers?|lbs?|pounds?|kg|kilograms?|ft|feet|meters?|m|inches?|in|cm)\b",
+        low,
+    )
+    if not m:
+        return None
+    val = float(m.group(1))
+    u1, u2 = m.group(2), m.group(3)
+
+    def norm(u):
+        if u in ("f", "fahrenheit"): return "f"
+        if u in ("c", "celsius"): return "c"
+        if u in ("mile", "miles", "mi"): return "mi"
+        if u in ("km", "kilometer", "kilometers"): return "km"
+        if u in ("lb", "lbs", "pound", "pounds"): return "lb"
+        if u in ("kg", "kilogram", "kilograms"): return "kg"
+        if u in ("ft", "feet"): return "ft"
+        if u in ("m", "meter", "meters"): return "m"
+        if u in ("in", "inch", "inches"): return "in"
+        if u in ("cm",): return "cm"
+        return u
+
+    a, b = norm(u1), norm(u2)
+    pairs = {
+        ("f", "c"): ((val - 32) * 5 / 9, "°C"),
+        ("c", "f"): ((val * 9 / 5) + 32, "°F"),
+        ("mi", "km"): (val * 1.60934, "km"),
+        ("km", "mi"): (val / 1.60934, "miles"),
+        ("lb", "kg"): (val * 0.453592, "kg"),
+        ("kg", "lb"): (val / 0.453592, "lbs"),
+        ("ft", "m"): (val * 0.3048, "meters"),
+        ("m", "ft"): (val / 0.3048, "feet"),
+        ("in", "cm"): (val * 2.54, "cm"),
+        ("cm", "in"): (val / 2.54, "inches"),
+    }
+    if (a, b) in pairs:
+        res, label = pairs[(a, b)]
+        return f"{val:g} {u1} is {round(res, 2):g} {label}."
+    return None
+
 def try_math(text: str):
-    cleaned = text.lower().strip()
-    cleaned = re.sub(r"^(what is|calculate|solve|compute)\s+", "", cleaned)
+    low = text.lower().strip().rstrip(" ?=")
+
+    # Percentage: "20% of 150"
+    pm = re.search(r"(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)", low)
+    if pm:
+        pct, total = float(pm.group(1)), float(pm.group(2))
+        ans = round((pct / 100.0) * total, 6)
+        ans = int(ans) if ans.is_integer() else ans
+        return f"{pct:g}% of {total:g} is {ans}."
+
+    # Square root: "square root of 144" or "sqrt 144"
+    sm = re.search(r"(?:square root of|sqrt)\s*(\d+(?:\.\d+)?)", low)
+    if sm:
+        num = float(sm.group(1))
+        ans = round(math.sqrt(num), 6)
+        ans = int(ans) if ans.is_integer() else ans
+        return f"The square root of {num:g} is {ans}."
+
+    cleaned = re.sub(r"^(what is|whats|what's|calculate|solve|compute)\s+", "", low)
+    cleaned = re.sub(r"\bplus\b", "+", cleaned)
+    cleaned = re.sub(r"\bminus\b", "-", cleaned)
+    cleaned = re.sub(r"\b(times|multiplied by)\b", "*", cleaned)
+    cleaned = re.sub(r"\b(divided by|over)\b", "/", cleaned)
     cleaned = cleaned.replace("x", "*").replace("^", "**").strip(" ?=")
+
     if not re.fullmatch(r"[\d\s\+\-\*\/\(\)\.\%]+", cleaned):
         return None
     if not any(op in cleaned for op in "+-*/%"):
@@ -60,13 +153,109 @@ def try_math(text: str):
             raise ValueError("Unsupported")
 
         result = _eval(ast.parse(cleaned, mode="eval").body)
-        if isinstance(result, float) and result.is_integer():
-            result = int(result)
+        if isinstance(result, float):
+            result = int(result) if result.is_integer() else round(result, 6)
         return f"The answer is {result}."
     except Exception:
         return None
 
-# --- 2. QUERY UNDERSTANDING & SENTENCE RANKER ---
+# --- 2. CONVERSATIONAL & SIMPLE CHAT LAYER ---
+def try_conversation(user_msg: str):
+    low = re.sub(r"[^a-z0-9\s']", "", user_msg.lower()).strip()
+
+    # Greetings
+    if re.fullmatch(r"(hi|hey|hello|yo|sup|hiya|heyy+|helloo+|good morning|good afternoon|good evening|whats up|what's up|wsg)", low):
+        return (
+            "Hey! I'm Replay AI—built from scratch by Replay Development. "
+            "Ask me about weather, math, unit conversions, facts, news, GitHub repos, Reddit, or ReplayGG!",
+            ["Replay AI Brain"],
+            [],
+        )
+
+    # Casual one-word reactions / banter
+    if re.fullmatch(r"(bro|bruh|dude|man|dawg|fr|lol|lmao|lmfao|haha|ok|okay|k|bet|nice|cool|wow|wtf|wdym|huh|what|wait|test|testing)", low):
+        replies = {
+            "test": "Loud and clear! Replay AI is online and ready.",
+            "testing": "Loud and clear! Replay AI is online and ready.",
+            "huh": "Need me to explain something or look something up? Just ask!",
+            "what": "Go ahead—ask me a question and I'll dig up the answer!",
+            "bro": "My bad if I missed something! What do you want to know? (Try weather, math, facts, news, GitHub, or ReplayGG.)",
+            "bruh": "Haha my bad—hit me with a real question and I got you!",
+        }
+        return (
+            replies.get(low, "I'm here! Ask me a question—like weather in your city, math, facts, news, or anything about ReplayGG."),
+            ["Replay AI Brain"],
+            [],
+        )
+
+    # User roasting / frustrated with the bot
+    if any(p in low for p in ["you are dumb", "youre dumb", "you're dumb", "so dumb", "very dumb", "stupid", "useless", "trash", "terrible", "suck", "broken", "idiotic", "bad ai"]):
+        return (
+            "Fair enough, I'm still learning! I'm a lightweight custom AI built from scratch—not a giant LLM—so I work best with direct questions like:\n"
+            "• \"weather in Sherrills Ford NC\"\n"
+            "• \"20% of 150\" or \"72 F to C\"\n"
+            "• \"What is quantum computing?\"\n"
+            "• \"github game engine\" or \"reddit best gaming mouse\"",
+            ["Replay AI Brain"],
+            [],
+        )
+
+    # How are you
+    if any(p in low for p in ["how are you", "how r u", "hows it going", "how's it going", "you good"]):
+        return ("Doing great and running fast! What can I look up for you today?", ["Replay AI Brain"], [])
+
+    # ReplayGG knowledge
+    if any(p in low for p in ["replaygg", "replay gg", "replayggxyz", "clipping software"]):
+        return (
+            "ReplayGG is free, lightweight game clipping software by Replay Development for Windows 10/11 and macOS 14+ (Apple silicon).\n"
+            "• Instant Replay (F8): Quietly buffers your gameplay and saves clips in under a second using hardware encoding.\n"
+            "• Unlimited Recording (F9): Streams full sessions straight to disk.\n"
+            "• Up to 4K 60fps: 720p, 1080p, 1440p, or Native resolution, custom hotkeys, local MP4 clip library, and Discord Rich Presence.",
+            ["ReplayGG Knowledge Base"],
+            [{"name": "ReplayGG — Official Website", "url": "https://www.replaygg.xyz/"}],
+        )
+
+    # Identity & help
+    if any(p in low for p in ["who are you", "what are you", "who made you", "what can you do", "help"]):
+        return (
+            "I'm Replay AI, built from scratch by Replay Development (the makers of ReplayGG). Here's what I'm good at:\n"
+            "• Live weather (e.g. \"weather in Sherrills Ford NC\")\n"
+            "• Math & conversions (e.g. \"15% of 240\", \"10 miles to km\")\n"
+            "• Facts & definitions (Wikipedia & Wiktionary)\n"
+            "• News, GitHub repos, Stack Overflow, Hacker News & Reddit",
+            ["Replay AI Brain"],
+            [{"name": "ReplayGG — replaygg.xyz", "url": "https://www.replaygg.xyz/"}],
+        )
+
+    # Fun simple commands
+    if "flip a coin" in low or "coin flip" in low or "heads or tails" in low:
+        return (f"I flipped a coin: **{random.choice(['Heads', 'Tails'])}**!", ["Replay AI Brain"], [])
+
+    if "roll a dice" in low or "roll a die" in low or "roll dice" in low:
+        return (f"You rolled a **{random.randint(1, 6)}**!", ["Replay AI Brain"], [])
+
+    if "tell me a joke" in low or low == "joke":
+        jokes = [
+            "Why do programmers prefer dark mode? Because light attracts bugs.",
+            "Why did the gamer bring a ladder to the match? To carry the team to the next level.",
+            "A SQL query walks into a bar, walks up to two tables, and asks: 'Can I join you?'",
+            "There are 10 types of people in the world: those who understand binary, and those who don't.",
+        ]
+        return (random.choice(jokes), ["Replay AI Brain"], [])
+
+    if any(p in low for p in ["thank you", "thanks", "thx", "appreciate it"]):
+        return ("You're welcome! Hit me up anytime.", ["Replay AI Brain"], [])
+
+    if any(p in low for p in ["bye", "goodbye", "see ya", "cya", "gn", "goodnight"]):
+        return ("See ya! Don't forget to hit F8 on your best plays.", ["Replay AI Brain"], [])
+
+    if any(p in low for p in ["what time is it", "current time", "todays date", "today's date", "what is the date", "what day is it"]):
+        now = datetime.now(timezone.utc).strftime("%A, %B %d, %Y at %H:%M UTC")
+        return (f"The current UTC date and time is {now}.", ["Built-in Clock"], [])
+
+    return None
+
+# --- 3. QUERY UNDERSTANDING & RELEVANCE CHECK ---
 def extract_keywords(text: str):
     words = re.findall(r"[a-zA-Z0-9']+", text.lower())
     return [w for w in words if w not in STOP_WORDS and len(w) > 1]
@@ -74,7 +263,7 @@ def extract_keywords(text: str):
 def extract_topic(text: str) -> str:
     q = text.strip().rstrip("?!.")
     patterns = [
-        r"^(what is|what are|what was|what were|who is|who was|who are)\s+(a |an |the )?",
+        r"^(what is|what's|whats|what are|what was|what were|who is|who's|whos|who was|who are)\s+(a |an |the )?",
         r"^(tell me about|explain|describe|define|meaning of|what does)\s+(a |an |the )?",
         r"^(how does|how do|why is|why do|when did|where is)\s+(a |an |the )?",
         r"^(search|find|look up|check)\s+(on\s+)?(github|reddit|wikipedia|google|news|books)\s+(for|about)?\s*",
@@ -84,10 +273,20 @@ def extract_topic(text: str) -> str:
     q = re.sub(r"\s+(on github|on reddit|on wikipedia|news|mean)$", "", q, flags=re.IGNORECASE).strip()
     return q or text.strip()
 
+def is_relevant(query: str, title: str, text: str) -> bool:
+    q_kw = set(extract_keywords(query))
+    if not q_kw:
+        return False
+    combined_kw = set(extract_keywords(title + " " + text[:300]))
+    overlap = len(q_kw & combined_kw)
+    if len(q_kw) == 1:
+        return overlap >= 1
+    return (overlap / len(q_kw)) >= 0.5
+
 def synthesize_answer(question: str, raw_text: str, max_sentences: int = 3) -> str:
     raw_text = re.sub(r"\s+", " ", raw_text).strip()
     sentences = re.split(r"(?<=[.!?])\s+", raw_text)
-    sentences = [s.strip() for s in sentences if 25 <= len(s.strip()) <= 450]
+    sentences = [s.strip() for s in sentences if 20 <= len(s.strip()) <= 450]
     if not sentences:
         return raw_text[:500]
 
@@ -103,53 +302,111 @@ def synthesize_answer(question: str, raw_text: str, max_sentences: int = 3) -> s
     top_ordered = sorted(top, key=lambda x: x[1])
     return " ".join(s for _, _, s in top_ordered)
 
-# --- 3. TOS-FRIENDLY SOURCE CONNECTORS ---
+# --- 4. SMART WEATHER (HANDLES "sherrills ford nc", "austin, tx", ETC.) ---
 def search_weather(text: str):
-    """Official Open-Meteo Free Weather API."""
-    m = re.search(r"weather\s+(?:in|for|at)\s+([a-zA-Z\s,]+)", text, re.IGNORECASE)
+    m = re.search(
+        r"(?:weather|temperature|temp|forecast)\s+(?:in|for|at|of)\s+([a-zA-Z0-9\s,.-]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if not m:
+        m = re.search(r"([a-zA-Z\s,.-]+?)\s+(?:weather|temperature|forecast)\b", text, re.IGNORECASE)
     if not m:
         return None
-    city = m.group(1).strip(" ?.!").split(",")[0].strip()
-    if not city:
+
+    raw_loc = m.group(1).strip(" ?.!,").strip()
+    raw_loc = re.sub(r"\b(right now|today|currently|please)\b", "", raw_loc, flags=re.IGNORECASE).strip(" ,")
+    if not raw_loc:
         return None
+
+    # Split out state abbreviation or full state name if present (e.g., "sherrills ford nc")
+    target_state = None
+    city_query = raw_loc
+
+    parts = [p.strip() for p in raw_loc.split(",") if p.strip()]
+    if len(parts) >= 2:
+        city_query = parts[0]
+        st = parts[1].lower()
+        target_state = US_STATES.get(st, parts[1])
+    else:
+        tokens = raw_loc.split()
+        if len(tokens) >= 2 and tokens[-1].lower() in US_STATES:
+            target_state = US_STATES[tokens[-1].lower()]
+            city_query = " ".join(tokens[:-1])
+        else:
+            for full_st in US_STATES.values():
+                if raw_loc.lower().endswith(" " + full_st.lower()):
+                    target_state = full_st
+                    city_query = raw_loc[: -(len(full_st) + 1)].strip()
+                    break
+
     try:
         geo = requests.get(
             "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": city, "count": 1},
+            params={"name": city_query, "count": 8, "language": "en", "format": "json"},
             headers=HEADERS,
-            timeout=2.5,
+            timeout=3.0,
         ).json()
-        places = geo.get("results")
-        if not places:
+        places = geo.get("results") or []
+
+        # Pick the best matching city (prefer matching state if given)
+        chosen = None
+        if places:
+            if target_state:
+                for p in places:
+                    admin1 = (p.get("admin1") or "").lower()
+                    if target_state.lower() in admin1 or admin1 in target_state.lower():
+                        chosen = p
+                        break
+            if not chosen:
+                chosen = places[0]
+
+        if not chosen:
             return None
-        p = places[0]
+
         w = requests.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
-                "latitude": p["latitude"],
-                "longitude": p["longitude"],
-                "current": "temperature_2m,wind_speed_10m",
+                "latitude": chosen["latitude"],
+                "longitude": chosen["longitude"],
+                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
                 "temperature_unit": "fahrenheit",
+                "wind_speed_unit": "mph",
             },
             headers=HEADERS,
-            timeout=2.5,
+            timeout=3.0,
         ).json()
         cur = w.get("current", {})
         temp_f = cur.get("temperature_2m")
-        wind = cur.get("wind_speed_10m")
-        if temp_f is not None:
-            temp_c = round((temp_f - 32) * 5 / 9, 1)
-            loc = f"{p['name']}, {p.get('country', '')}".strip(", ")
-            return {
-                "text": f"Current weather in {loc}: {temp_f}°F ({temp_c}°C), wind speed {wind} km/h.",
-                "sources": [{"name": f"Open-Meteo — {loc}", "url": "https://open-meteo.com/"}],
-            }
-    except Exception:
-        pass
-    return None
+        if temp_f is None:
+            return None
 
-def search_wikipedia(topic: str):
-    """Official Wikipedia MediaWiki API (CC BY-SA)."""
+        feels_f = cur.get("apparent_temperature")
+        humidity = cur.get("relative_humidity_2m")
+        wind_mph = cur.get("wind_speed_10m")
+        cond = WMO_CODES.get(cur.get("weather_code"), "Current conditions")
+        temp_c = round((temp_f - 32) * 5 / 9, 1)
+
+        loc_parts = [chosen.get("name"), chosen.get("admin1"), chosen.get("country")]
+        loc_str = ", ".join(p for p in loc_parts if p)
+
+        details = [f"{cond} in {loc_str}: {temp_f}°F ({temp_c}°C)"]
+        if feels_f is not None:
+            details.append(f"feels like {feels_f}°F")
+        if humidity is not None:
+            details.append(f"humidity {humidity}%")
+        if wind_mph is not None:
+            details.append(f"wind {wind_mph} mph")
+
+        return {
+            "text": " · ".join(details) + ".",
+            "sources": [{"name": f"Open-Meteo — {loc_str}", "url": "https://open-meteo.com/"}],
+        }
+    except Exception:
+        return None
+
+# --- 5. OTHER SOURCE CONNECTORS ---
+def search_wikipedia(topic: str, original_q: str):
     try:
         s_res = requests.get(
             "https://en.wikipedia.org/w/api.php",
@@ -172,16 +429,16 @@ def search_wikipedia(topic: str):
                 extract = (page.get("extract") or "").strip()
                 url = page.get("fullurl") or f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
                 if len(extract) > 80 and "may refer to:" not in extract.lower()[:120]:
-                    return {
-                        "text": extract,
-                        "sources": [{"name": f"Wikipedia — {title}", "url": url}],
-                    }
+                    if is_relevant(topic, title, extract):
+                        return {
+                            "text": extract,
+                            "sources": [{"name": f"Wikipedia — {title}", "url": url}],
+                        }
     except Exception:
         pass
     return None
 
 def search_wiktionary(topic: str):
-    """Official Wiktionary API (CC BY-SA)."""
     try:
         word = topic.split()[0].lower()
         res = requests.get(
@@ -204,7 +461,6 @@ def search_wiktionary(topic: str):
     return None
 
 def search_github(topic: str):
-    """Official GitHub Public Search API."""
     try:
         res = requests.get(
             "https://api.github.com/search/repositories",
@@ -215,8 +471,7 @@ def search_github(topic: str):
         items = res.get("items", [])
         if not items:
             return None
-        lines = []
-        sources = []
+        lines, sources = [], []
         for repo in items:
             name = repo.get("full_name", "Unknown")
             desc = (repo.get("description") or "No description provided.").strip()
@@ -232,7 +487,6 @@ def search_github(topic: str):
     return None
 
 def search_stackoverflow(topic: str):
-    """Official Stack Exchange / Stack Overflow Public API."""
     try:
         res = requests.get(
             "https://api.stackexchange.com/2.3/search/advanced",
@@ -243,8 +497,7 @@ def search_stackoverflow(topic: str):
         items = res.get("items", [])
         if not items:
             return None
-        lines = []
-        sources = []
+        lines, sources = [], []
         for q in items:
             title = html.unescape(q.get("title", ""))
             score = q.get("score", 0)
@@ -259,7 +512,6 @@ def search_stackoverflow(topic: str):
     return None
 
 def search_hackernews(topic: str):
-    """Official Hacker News Algolia Public API."""
     try:
         res = requests.get(
             "https://hn.algolia.com/api/v1/search",
@@ -270,8 +522,7 @@ def search_hackernews(topic: str):
         hits = res.get("hits", [])
         if not hits:
             return None
-        lines = []
-        sources = []
+        lines, sources = [], []
         for h in hits:
             title = h.get("title", "")
             pts = h.get("points") or 0
@@ -286,7 +537,6 @@ def search_hackernews(topic: str):
     return None
 
 def search_reddit(topic: str):
-    """Checks Reddit public JSON; falls back to open web search for site:reddit.com if blocked."""
     try:
         res = requests.get(
             "https://www.reddit.com/search.json",
@@ -296,8 +546,7 @@ def search_reddit(topic: str):
         )
         if res.status_code == 200:
             posts = res.json().get("data", {}).get("children", [])
-            lines = []
-            sources = []
+            lines, sources = [], []
             for p in posts:
                 d = p.get("data", {})
                 title = d.get("title", "")
@@ -324,7 +573,6 @@ def search_reddit(topic: str):
     return None
 
 def search_google_news(topic: str):
-    """Google News public RSS feed."""
     try:
         res = requests.get(
             "https://news.google.com/rss/search",
@@ -334,8 +582,7 @@ def search_google_news(topic: str):
         )
         root = ET.fromstring(res.text)
         items = root.findall(".//item")[:3]
-        headlines = []
-        sources = []
+        headlines, sources = [], []
         for item in items:
             title = (item.findtext("title") or "").strip()
             link = (item.findtext("link") or "").strip()
@@ -351,7 +598,6 @@ def search_google_news(topic: str):
     return None
 
 def search_google_books(topic: str):
-    """Official Google Books Public API."""
     try:
         res = requests.get(
             "https://www.googleapis.com/books/v1/volumes",
@@ -376,33 +622,7 @@ def search_google_books(topic: str):
         pass
     return None
 
-def search_arxiv(topic: str):
-    """Official arXiv Open Research API."""
-    try:
-        res = requests.get(
-            "https://export.arxiv.org/api/query",
-            params={"search_query": f"all:{topic}", "start": 0, "max_results": 2},
-            headers=HEADERS,
-            timeout=2.5,
-        )
-        root = ET.fromstring(res.text)
-        ns = {"atom": "http://www.w3.org/2005/Atom"}
-        entry = root.find("atom:entry", ns)
-        if entry is not None:
-            title = (entry.findtext("atom:title", "", ns) or "").strip()
-            summary = (entry.findtext("atom:summary", "", ns) or "").strip()
-            link = (entry.findtext("atom:id", "", ns) or "").strip()
-            if summary:
-                return {
-                    "text": summary,
-                    "sources": [{"name": f"arXiv — {title[:50]}", "url": link}],
-                }
-    except Exception:
-        pass
-    return None
-
 def search_open_web(question: str):
-    """Final fallback: open web search snippets."""
     try:
         results = DDGS().text(question, max_results=3)
         if not results:
@@ -418,7 +638,7 @@ def search_open_web(question: str):
         pass
     return None
 
-# --- 4. MAIN BRAIN CONTROLLER ---
+# --- 6. MAIN BRAIN CONTROLLER ---
 def run_brain(user_msg: str):
     start_time = time.time()
     low = user_msg.lower().strip()
@@ -427,54 +647,35 @@ def run_brain(user_msg: str):
     def time_left():
         return (time.time() - start_time) < 7.0
 
-    # Built-in Replay AI & ReplayGG knowledge
-    if re.fullmatch(r"(hi|hey|hello|yo|sup|whats up|what's up)[!.\s]*", low):
-        return (
-            "Hey! I'm Replay AI—built from scratch by Replay Development (the makers of ReplayGG). "
-            "Ask me anything about games, tech, live weather, news, GitHub repos, Reddit discussions, math, or ReplayGG!",
-            ["Replay AI Brain"],
-            [],
-        )
+    # 1. Conversational / simple social replies first
+    convo = try_conversation(user_msg)
+    if convo:
+        return convo
 
-    if any(p in low for p in ["replaygg", "replay gg", "replaygg.xyz", "clipping software"]):
-        return (
-            "ReplayGG is free, lightweight game clipping software by Replay Development for Windows 10/11 and macOS 14+ (Apple silicon).\n"
-            "• Instant Replay (F8): Quietly buffers the last moments of your game and saves clips in under a second with hardware encoding.\n"
-            "• Unlimited Recording (F9): Streams full sessions straight to disk.\n"
-            "• Up to 4K 60fps: Choose 720p, 1080p, 1440p, or Native resolution, with custom hotkeys, a local MP4 clip library, and Discord Rich Presence.",
-            ["ReplayGG Knowledge Base"],
-            [{"name": "ReplayGG — Official Website", "url": "https://www.replaygg.xyz/"}],
-        )
-
-    if any(p in low for p in ["who are you", "what are you", "how do you work", "who made you"]):
-        return (
-            "I'm Replay AI, a custom research AI built from scratch by Replay Development (the creators of ReplayGG). "
-            "I route your questions across open, ToS-friendly sources—Wikipedia, Wiktionary, GitHub, Stack Overflow, "
-            "Hacker News, Reddit, Google News, Google Books, Open-Meteo, arXiv, and the open web—and link every source I use.",
-            ["Replay AI Brain"],
-            [{"name": "ReplayGG — replaygg.xyz", "url": "https://www.replaygg.xyz/"}],
-        )
-
-    if any(p in low for p in ["thank you", "thanks", "thx"]):
-        return ("You're welcome! Hit me up anytime you need an answer.", ["Replay AI Brain"], [])
-
-    if any(p in low for p in ["what time is it", "current time", "today's date", "what is the date"]):
-        now = datetime.now(timezone.utc).strftime("%A, %B %d, %Y at %H:%M UTC")
-        return (f"The current UTC date and time is {now}.", ["Built-in Clock"], [])
+    # 2. Unit conversions & Math
+    conv = try_unit_conversion(user_msg)
+    if conv:
+        return (conv, ["Built-in Converter"], [])
 
     math_ans = try_math(user_msg)
     if math_ans:
         return (math_ans, ["Built-in Math Engine"], [])
 
-    topic = extract_topic(user_msg)
-
-    # --- SMART INTENT SHORTCUTS ---
-    if "weather" in low:
+    # 3. Weather (never fall back to random Wikipedia articles!)
+    if any(w in low for w in ["weather", "temperature", "forecast", "how hot", "how cold"]):
         checked.append("Open-Meteo")
         w = search_weather(user_msg)
         if w:
             return (w["text"], checked, w["sources"])
+        return (
+            "I couldn't find that location for weather. Try typing a city name like \"weather in Sherrills Ford NC\" or \"weather in Charlotte\".",
+            checked,
+            [],
+        )
 
+    topic = extract_topic(user_msg)
+
+    # 4. Smart intent shortcuts
     if any(w in low for w in ["github", "repo", "repository", "open source"]):
         checked.append("GitHub")
         gh = search_github(topic)
@@ -511,16 +712,14 @@ def run_brain(user_msg: str):
         if wk:
             return (synthesize_answer(user_msg, wk["text"]), checked, wk["sources"])
 
-    # --- GENERAL WATERFALL ---
+    # 5. General Waterfall (with relevance guard so it doesn't return junk)
     waterfall = [
-        ("Wikipedia", lambda: search_wikipedia(topic), True),
+        ("Open Web", lambda: search_open_web(user_msg) if len(user_msg.split()) >= 4 else None, True),
+        ("Wikipedia", lambda: search_wikipedia(topic, user_msg), True),
         ("Wiktionary", lambda: search_wiktionary(topic) if len(topic.split()) <= 2 else None, True),
         ("GitHub", lambda: search_github(topic), False),
         ("Stack Overflow", lambda: search_stackoverflow(topic), False),
         ("Hacker News", lambda: search_hackernews(topic), False),
-        ("Reddit", lambda: search_reddit(topic), False),
-        ("arXiv", lambda: search_arxiv(topic), True),
-        ("Google News", lambda: search_google_news(topic), False),
         ("Open Web", lambda: search_open_web(user_msg), True),
     ]
 
@@ -534,13 +733,12 @@ def run_brain(user_msg: str):
             return (reply, checked, res["sources"])
 
     return (
-        f"I searched across {', '.join(checked)} for '{topic}', but couldn't find a strong match. "
-        "Try asking with simpler keywords!",
+        f"I couldn't find a clear answer for \"{user_msg}\". Try asking a bit more directly (like \"What is ...\", \"weather in ...\", or a math problem)!",
         checked,
         [],
     )
 
-# --- 5. REPLAYGG-THEMED PUBLIC WEBSITE UI ---
+# --- 7. REPLAYGG-THEMED PUBLIC WEBSITE UI ---
 HTML = """
 <!DOCTYPE html>
 <html lang="en">
@@ -572,17 +770,16 @@ HTML = """
     }
 
     body {
-      background: radial-gradient(circle at 50% -15%, rgba(34, 197, 94, 0.13), transparent 48%), var(--bg);
+      background: radial-gradient(circle at 50% -15%, rgba(34, 197, 94, 0.14), transparent 48%), var(--bg);
       color: var(--text);
       display: flex;
       flex-direction: column;
       height: 100dvh;
     }
 
-    /* Header */
     header {
       padding: 13px 20px;
-      background: rgba(17, 17, 20, 0.85);
+      background: rgba(17, 17, 20, 0.88);
       backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
       display: flex;
@@ -601,12 +798,12 @@ HTML = """
       width: 34px;
       height: 34px;
       border-radius: 10px;
-      background: linear-gradient(145deg, rgba(34, 197, 94, 0.22), rgba(22, 163, 74, 0.08));
+      background: linear-gradient(145deg, rgba(34, 197, 94, 0.24), rgba(22, 163, 74, 0.08));
       border: 1px solid var(--green-border);
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 0 18px rgba(34, 197, 94, 0.2);
+      box-shadow: 0 0 18px rgba(34, 197, 94, 0.22);
       flex-shrink: 0;
     }
 
@@ -690,7 +887,6 @@ HTML = """
       background: rgba(34, 197, 94, 0.22);
     }
 
-    /* Chat Area */
     #chat {
       flex: 1;
       overflow-y: auto;
@@ -711,12 +907,6 @@ HTML = """
       display: flex;
       flex-direction: column;
       gap: 12px;
-    }
-
-    .hero-top {
-      display: flex;
-      align-items: center;
-      gap: 10px;
     }
 
     .hero-card h2 {
@@ -821,7 +1011,6 @@ HTML = """
       font-style: italic;
     }
 
-    /* Input Bar */
     #input-area {
       padding: 14px 16px 16px;
       background: rgba(17, 17, 20, 0.92);
@@ -865,15 +1054,10 @@ HTML = """
       font-weight: 700;
       font-size: 14px;
       cursor: pointer;
-      transition: transform 0.1s ease, filter 0.15s ease;
     }
 
     #send:hover {
       filter: brightness(1.08);
-    }
-
-    #send:active {
-      transform: scale(0.98);
     }
 
     #send:disabled {
@@ -920,25 +1104,23 @@ HTML = """
 
   <div id="chat">
     <div class="hero-card" id="welcome-card">
-      <div class="hero-top">
-        <h2>Never miss the answer.</h2>
-      </div>
+      <h2>Never miss the answer.</h2>
       <p>
         I'm <strong>Replay AI</strong>—a fast, from-scratch research brain by <strong>Replay Development</strong>.
-        Ask me about facts, live weather, news, GitHub repos, Reddit discussions, coding help, math, or <strong>ReplayGG</strong>.
+        Ask me about live weather, math, unit conversions, facts, news, GitHub repos, Reddit discussions, or <strong>ReplayGG</strong>.
       </p>
       <div class="suggestions">
+        <button class="chip-btn" onclick="quickAsk('weather in Sherrills Ford NC')">Weather in Sherrills Ford NC</button>
         <button class="chip-btn" onclick="quickAsk('What is ReplayGG?')">What is ReplayGG?</button>
+        <button class="chip-btn" onclick="quickAsk('20% of 150')">20% of 150</button>
         <button class="chip-btn" onclick="quickAsk('github game engine')">GitHub game engines</button>
-        <button class="chip-btn" onclick="quickAsk('reddit best gaming mouse')">Reddit best gaming mouse</button>
-        <button class="chip-btn" onclick="quickAsk('weather in Tokyo')">Weather in Tokyo</button>
       </div>
     </div>
   </div>
 
   <div id="input-area">
     <form id="form">
-      <input id="input" type="text" placeholder="Ask Replay AI anything (facts, github, reddit, weather, news)..." autocomplete="off" required />
+      <input id="input" type="text" placeholder="Ask Replay AI anything (weather, math, facts, github, reddit, news)..." autocomplete="off" required />
       <button id="send" type="submit">Send</button>
     </form>
     <div class="footer-note">
@@ -1011,7 +1193,7 @@ HTML = """
       input.value = "";
       sendBtn.disabled = true;
 
-      const loading = addMessage("Searching open sources...", "ai");
+      const loading = addMessage("Thinking...", "ai");
       loading.classList.add("thinking");
 
       try {
