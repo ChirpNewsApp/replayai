@@ -1,4 +1,7 @@
+import ast
 import html
+import operator
+import random
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -7,28 +10,24 @@ from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
-HEADERS = {"User-Agent": "ReplayAI/1.0"}
+# Change this to your real site link so Wikipedia knows who is asking.
+SITE_URL = "https://your-site.vercel.app"
+HEADERS = {"User-Agent": f"ReplayAI/1.0 ({SITE_URL})"}
 TIMEOUT = 5
+
+NOT_FOUND = "I couldn't find anything on that. Try fewer words, like just the name of the thing."
 
 STOPWORDS = set(
     "a an the is are was were be been do does did of in on at to for from with "
-    "about and or but who what whats when where which why how tell me you i my "
+    "about and or but who what whats when where which why how tell me you i im my "
     "please can could would should it its this that these those there search "
-    "look up find reddit wikipedia think thinks say says".split()
+    "look up find reddit wikipedia think thinks say says give show know some any "
+    "so if has have had will we they he she his her their your am as by".split()
 )
 MUSIC_WORDS = {"song", "songs", "album", "albums", "artist", "singer", "rapper",
                "music", "lyrics", "sings", "sang"}
 BOOK_WORDS = {"book", "books", "novel", "novels", "author", "wrote"}
 
-SEARCH_PATTERN = re.compile(
-    r"\b(who|what|whats|when|where|which|why|how|latest|news|today|current|"
-    r"price|score|search|look up|best|vs|versus|explain|tell me about|reddit|"
-    r"wikipedia|recommend|meaning)\b"
-)
-SMALL_TALK = re.compile(
-    r"\b(how are you|how r u|what'?s up|who are you|what are you|your name|"
-    r"who made you|what can you do)\b"
-)
 CODE_PATTERN = re.compile(
     r"\b(python|javascript|java|html|css|flask|react|node|sql|git|github|api|"
     r"code|coding|error|bug|function|vercel)\b"
@@ -41,13 +40,72 @@ DEFINE_PATTERN = re.compile(
 )
 WEATHER_PATTERN = re.compile(r"weather\s+(?:in|for|at)\s+([a-z .'-]+)")
 
+JOKES = [
+    "Why did the computer go to the doctor? It caught a virus.",
+    "Why don't programmers like nature? Too many bugs.",
+    "What do you call a fake noodle? An impasta.",
+]
 
-def item(source, domain, title, snippet, url):
+SMALL_TALK = [(re.compile(p), replies) for p, replies in [
+    (r"\b(can|could|do|will) (you|u) (even )?(code|program|write code|make (me )?(a |an )?(website|game|app))",
+     ["I can't write code myself. I'm a homemade brain, so I look things up instead of "
+      "making things up. Ask me a coding question and I'll check Stack Overflow and GitHub."]),
+    (r"^(yo|hi|hey|heya|hello|sup|hiya|howdy|wsg|wassup)( there| bro| man)?$",
+     ["Hey! What do you want to look up?", "Yo! Ask me about anything.", "Hey! What's up?"]),
+    (r"\b(how are you|how r u|hows it going|how you doing)\b",
+     ["Doing good! What do you want to know?"]),
+    (r"^(whats up|what is up|wyd)$",
+     ["Not much, just waiting to look something up for you."]),
+    (r"\b(who are you|what are you|your name|are you (an? )?(real )?(ai|robot|bot|human|chatgpt))\b",
+     ["I'm Replay AI, a homemade brain. I don't use an AI company. I look things up on "
+      "Wikipedia, Reddit and other sites and tell you what I find."]),
+    (r"\bwho (made|created|built) (you|u)\b",
+     ["My creator built me from scratch in Python."]),
+    (r"^help$|\bwhat (can|do) you do\b",
+     ["Ask me about a person, place or thing and I'll look it up. I can also do math, "
+      "define words (define ...) and check the weather (weather in ...)."]),
+    (r"\bjoke\b", JOKES),
+    (r"^(thanks|thank you|thx|ty)\b", ["No problem!", "Anytime!"]),
+    (r"^(bye|goodbye|cya|see ya|see you|gn|good night)\b", ["See you later!"]),
+    (r"^(lol|lmao|haha|ok|okay|k|cool|nice|bet|fr)$",
+     ["Got anything you want me to look up?"]),
+]]
+
+MATH_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+NOT_MATH = {"9/11", "24/7", "50/50"}
+
+EXTRA_LINES = [
+    ("Stack Overflow", "Top Stack Overflow question: {title}"),
+    ("GitHub", "GitHub project: {title}. {snippet}"),
+    ("Apple Music", "Song: {title}. {snippet}"),
+    ("Open Library", "Book: {title}. {snippet}"),
+    ("Reddit", "On Reddit: {title}"),
+    ("Hacker News", "On Hacker News: {title}"),
+]
+
+
+def clip(text, limit):
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = cut.rfind(". ")
+    return cut[:end + 1] if end > limit // 2 else cut.rstrip() + "..."
+
+
+def item(source, domain, title, snippet, url, limit=300):
     return {
         "source": source,
         "domain": domain,
         "title": str(title or source)[:150],
-        "snippet": " ".join(str(snippet or "").split())[:300],
+        "snippet": clip(snippet, limit),
         "url": url or "",
     }
 
@@ -58,11 +116,62 @@ def keywords(message, drop=()):
     return " ".join(kept[:8]) or message.strip(" ?!.")
 
 
+def relevant(query, result):
+    # Keep a result only if it mentions at least half of the words we searched for.
+    words = [w for w in query.lower().split() if len(w) > 2]
+    if not words:
+        return True
+    text = (result["title"] + " " + result["snippet"]).lower()
+    hits = sum(w in text for w in words)
+    return hits >= (len(words) + 1) // 2
+
+
 def safe(fn, arg):
     try:
         return fn(arg) or []
     except Exception:
         return []
+
+
+def calc(node):
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        value = calc(node.operand)
+        return -value if isinstance(node.op, ast.USub) else value
+    if isinstance(node, ast.BinOp) and type(node.op) in MATH_OPS:
+        left, right = calc(node.left), calc(node.right)
+        if isinstance(node.op, ast.Pow) and (abs(left) > 1000 or abs(right) > 30):
+            raise ValueError("too big")
+        return MATH_OPS[type(node.op)](left, right)
+    raise ValueError("not math")
+
+
+def try_math(text):
+    expr = re.sub(r"^(what is|whats|calculate|calc|solve|how much is)\s+", "", text)
+    expr = expr.rstrip(" =").strip()
+    expr = re.sub(r"(?<=[\d)])\s*[x×]\s*(?=[\d(])", "*", expr)
+    expr = expr.replace("^", "**").replace("÷", "/")
+    if (
+        len(expr) > 80
+        or expr in NOT_MATH
+        or not re.fullmatch(r"[\d\s.+\-*/()%]+", expr)
+        or not re.search(r"\d\s*[+\-*/%]", expr)
+    ):
+        return None
+    try:
+        value = calc(ast.parse(expr, mode="eval").body)
+        if isinstance(value, complex):
+            return None
+        if isinstance(value, float):
+            value = round(value, 6)
+            if value.is_integer():
+                value = int(value)
+    except ZeroDivisionError:
+        return "You can't divide by zero."
+    except Exception:
+        return None
+    return f"{expr.replace('**', '^')} = {value}"
 
 
 def get_weather(city):
@@ -109,6 +218,38 @@ def search_dictionary(word):
     )]
 
 
+def search_wikipedia(query):
+    r = requests.get(
+        "https://en.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": query[:200],
+            "gsrlimit": 2,
+            "prop": "extracts",
+            "exintro": 1,
+            "explaintext": 1,
+            "exsentences": 3,
+            "exlimit": 2,
+        },
+        headers=HEADERS,
+        timeout=TIMEOUT,
+    )
+    pages = r.json().get("query", {}).get("pages", {}).values()
+    out = []
+    for p in sorted(pages, key=lambda p: p.get("index", 99)):
+        extract = (p.get("extract") or "").strip()
+        if not extract or "refer to" in extract or extract.endswith(":"):
+            continue
+        out.append(item(
+            "Wikipedia", "wikipedia.org", p["title"], extract,
+            "https://en.wikipedia.org/wiki/" + p["title"].replace(" ", "_"),
+            limit=600,
+        ))
+    return out
+
+
 def search_ddg(query):
     data = requests.get(
         "https://api.duckduckgo.com/",
@@ -121,31 +262,8 @@ def search_ddg(query):
     return [item(
         "DuckDuckGo", "duckduckgo.com",
         data.get("Heading", query), data["AbstractText"], data.get("AbstractURL", ""),
+        limit=600,
     )]
-
-
-def search_wikipedia(query):
-    r = requests.get(
-        "https://en.wikipedia.org/w/api.php",
-        params={
-            "action": "query",
-            "list": "search",
-            "srsearch": query[:200],
-            "format": "json",
-            "srlimit": 2,
-        },
-        headers=HEADERS,
-        timeout=TIMEOUT,
-    )
-    out = []
-    for h in r.json().get("query", {}).get("search", []):
-        title = h["title"]
-        out.append(item(
-            "Wikipedia", "wikipedia.org", title,
-            html.unescape(re.sub(r"<[^>]+>", "", h.get("snippet", ""))),
-            "https://en.wikipedia.org/wiki/" + title.replace(" ", "_"),
-        ))
-    return out
 
 
 def search_reddit(query):
@@ -154,7 +272,7 @@ def search_reddit(query):
         "https://api.pullpush.io/reddit/search/submission/",
         params={"q": query, "size": 4, "sort": "desc", "sort_type": "score"},
         headers=HEADERS,
-        timeout=6,
+        timeout=4,
     )
     out = []
     for p in r.json().get("data", []):
@@ -261,50 +379,78 @@ def search_books(query):
     ]
 
 
-def find_info(message):
-    lower = message.lower().strip()
-
-    m = WEATHER_PATTERN.search(lower)
+def find_info(text):
+    m = WEATHER_PATTERN.search(text)
     if m:
         city = re.sub(r"\b(today|tomorrow|tonight|right now|now|this week)\b", "", m.group(1))
         found = safe(get_weather, city.strip(" ?.!"))
         if found:
             return found
 
-    jobs = []
-    m = DEFINE_PATTERN.search(lower)
+    m = DEFINE_PATTERN.search(text)
     if m:
-        jobs.append((search_dictionary, m.group(1) or m.group(2)))
+        found = safe(search_dictionary, m.group(1) or m.group(2))
+        if found:
+            return found
 
-    is_question = (
-        len(lower.split()) >= 3
-        and ("?" in lower or SEARCH_PATTERN.search(lower))
-        and not SMALL_TALK.search(lower)
-    )
-    if is_question:
-        kw = keywords(message)
-        is_code = bool(CODE_PATTERN.search(lower))
-        if is_code:
-            jobs.append((search_stackoverflow, kw))
-            jobs.append((search_github, kw))
-        if MUSIC_PATTERN.search(lower):
-            jobs.append((search_music, keywords(message, MUSIC_WORDS)))
-        if BOOK_PATTERN.search(lower):
-            jobs.append((search_books, keywords(message, BOOK_WORDS)))
-        jobs.append((search_wikipedia, message.strip(" ?!.")))
-        jobs.append((search_reddit, kw))
-        jobs.append((search_ddg, kw))
-        if is_code or NEWS_PATTERN.search(lower):
-            jobs.append((search_hackernews, kw))
-
-    if not jobs:
-        return []
+    kw = keywords(text)
+    jobs = [(search_wikipedia, kw), (search_ddg, kw)]
+    is_code = bool(CODE_PATTERN.search(text))
+    if is_code:
+        jobs.append((search_stackoverflow, kw))
+        jobs.append((search_github, kw))
+    if MUSIC_PATTERN.search(text):
+        jobs.append((search_music, keywords(text, MUSIC_WORDS)))
+    if BOOK_PATTERN.search(text):
+        jobs.append((search_books, keywords(text, BOOK_WORDS)))
+    jobs.append((search_reddit, kw))
+    if is_code or NEWS_PATTERN.search(text):
+        jobs.append((search_hackernews, kw))
 
     # Search every platform at the same time so replies stay fast.
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        futures = [pool.submit(safe, fn, arg) for fn, arg in jobs]
-        results = [r for f in futures for r in f.result()]
-    return results[:12]
+        futures = [(pool.submit(safe, fn, arg), arg) for fn, arg in jobs]
+        return [r for f, arg in futures for r in f.result() if relevant(arg, r)]
+
+
+def build_reply(results):
+    first = {}
+    for r in results:
+        first.setdefault(r["source"], r)
+
+    for name in ("Open-Meteo", "Dictionary"):
+        if name in first:
+            return f"{first[name]['title']}: {first[name]['snippet']}"
+
+    parts = []
+    main = first.get("Wikipedia") or first.get("DuckDuckGo")
+    if main:
+        parts.append(main["snippet"])
+    for name, line in EXTRA_LINES:
+        if name in first:
+            parts.append(line.format(**first[name]))
+    return "\n\n".join(parts)
+
+
+def think(message):
+    text = re.sub(r"[’']", "", message.lower()).strip(" ?!.")
+    if not text:
+        return "Type something and I'll look it up.", []
+
+    answer = try_math(text)
+    if answer:
+        return answer, []
+
+    if len(text.split()) <= 8:
+        for pattern, replies in SMALL_TALK:
+            if pattern.search(text):
+                return random.choice(replies), []
+
+    results = find_info(text)
+    reply = build_reply(results)
+    if not reply:
+        return NOT_FOUND, []
+    return reply, results
 
 
 HTML = r"""
@@ -336,32 +482,17 @@ HTML = r"""
 <body>
   <header>Replay AI</header>
   <div id="chat">
-    <div class="msg bot">Hey! I'm Replay AI. Ask me anything or just chat.</div>
+    <div class="msg bot">Hey! I'm Replay AI. Ask me about anything and I'll look it up. Tap the rings under an answer to read more.</div>
   </div>
   <form id="form">
     <input id="input" type="text" placeholder="Ask Replay AI..." autocomplete="off" required />
     <button id="send" type="submit">Send</button>
   </form>
   <script>
-    const AI_URL = "https://text.pollinations.ai/openai";
-    const SYSTEM_PROMPT =
-      "You are Replay AI, a friendly, casual assistant. Chat naturally, like a " +
-      "helpful friend. Keep answers short unless the user asks for detail. " +
-      "Write in plain text without markdown symbols. " +
-      "Sometimes you will be given search results from sites like Wikipedia and " +
-      "Reddit. Use them only if they actually help answer the question, and " +
-      "ignore them if they are unrelated. Do not list the sources or paste links " +
-      "in your reply. If you don't know something, say so instead of guessing.";
-
     const form = document.getElementById("form");
     const input = document.getElementById("input");
     const send = document.getElementById("send");
     const chat = document.getElementById("chat");
-    const chatHistory = [];
-
-    function sleep(ms) {
-      return new Promise((resolve) => setTimeout(resolve, ms));
-    }
 
     function addMsg(text, cls) {
       const div = document.createElement("div");
@@ -401,51 +532,6 @@ HTML = r"""
       if (seen.size) bubble.appendChild(row);
     }
 
-    async function getSources(text) {
-      try {
-        const res = await fetch("/api/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text }),
-        });
-        const data = await res.json();
-        return data.results || [];
-      } catch (err) {
-        return [];
-      }
-    }
-
-    async function askAI(text, sources) {
-      let system = SYSTEM_PROMPT;
-      if (sources.length) {
-        system += "\n\nSearch results:\n" +
-          sources.map((s) => "- [" + s.source + "] " + s.title + ": " + s.snippet).join("\n");
-      }
-      const messages = [{ role: "system", content: system }]
-        .concat(chatHistory.slice(-10))
-        .concat([{ role: "user", content: text }]);
-
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const res = await fetch(AI_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: "openai", messages: messages }),
-        });
-        if (res.status === 429) {
-          await sleep(5000);
-          continue;
-        }
-        if (!res.ok) {
-          throw new Error("AI error " + res.status);
-        }
-        const data = await res.json();
-        const choice = data.choices && data.choices[0];
-        const reply = choice && choice.message && choice.message.content;
-        return (reply || "").trim() || "I didn't come up with an answer. Try asking again.";
-      }
-      return "The free AI is busy right now. Wait a few seconds and try again.";
-    }
-
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = input.value.trim();
@@ -453,17 +539,20 @@ HTML = r"""
       send.disabled = true;
       addMsg(text, "user");
       input.value = "";
-      const bubble = addMsg("Thinking...", "bot");
+      const bubble = addMsg("Looking it up...", "bot");
 
       try {
-        const sources = await getSources(text);
-        const reply = await askAI(text, sources);
-        bubble.textContent = reply;
-        chatHistory.push({ role: "user", content: text });
-        chatHistory.push({ role: "assistant", content: reply });
-        addRings(bubble, sources);
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text }),
+        });
+        if (!res.ok) throw new Error("error " + res.status);
+        const data = await res.json();
+        bubble.textContent = data.reply;
+        addRings(bubble, data.sources || []);
       } catch (err) {
-        bubble.textContent = "Couldn't reach the AI (" + err.message + "). Try again in a moment.";
+        bubble.textContent = "Something went wrong (" + err.message + "). Try again in a moment.";
       }
       send.disabled = false;
       chat.scrollTop = chat.scrollHeight;
@@ -480,13 +569,12 @@ def home():
     return HTML
 
 
-@app.route("/api/search", methods=["POST"])
-def search():
+@app.route("/api/chat", methods=["POST"])
+def chat():
     data = request.get_json(silent=True) or {}
-    message = (data.get("message") or "").strip()
-    if not message:
-        return jsonify({"results": []})
-    return jsonify({"results": find_info(message)})
+    message = str(data.get("message") or "").strip()[:500]
+    reply, sources = think(message)
+    return jsonify({"reply": reply, "sources": sources})
 
 
 if __name__ == "__main__":
