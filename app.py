@@ -1,23 +1,7 @@
-import os
 from flask import Flask, request, jsonify, render_template_string
-from ollama import Client
 from ddgs import DDGS
 
 app = Flask(__name__)
-MODEL = "qwen3:8b"
-
-SYSTEM_PROMPT = {
-    "role": "system",
-    "content": "You are a helpful, concise AI assistant. Use search_web whenever you need live, recent, or factual info you aren't sure about."
-}
-
-def search_web(query: str) -> str:
-    """Search the internet for current events, live info, or facts."""
-    try:
-        results = DDGS().text(query, max_results=3)
-        return str(results)[:2500]
-    except Exception as e:
-        return f"Search unavailable: {e}"
 
 HTML = """
 <!DOCTYPE html>
@@ -63,12 +47,12 @@ HTML = """
   </header>
 
   <div id="url-bar">
-    <input id="ollama-url" type="text" placeholder="Paste your https://...trycloudflare.com link here" />
+    <input id="ollama-url" type="text" placeholder="http://localhost:11434" />
     <button id="save-url" onclick="saveUrl()">Save</button>
   </div>
 
   <div id="chat">
-    <div class="msg ai">Hey! I'm powered by your Mac's Ollama (infinite usage) + free web search. Click "⚙️ Ollama URL" at the top to paste your tunnel link if you haven't yet!</div>
+    <div class="msg ai">Hey! I'm hosted on Vercel and connected directly to your Mac's Ollama (infinite usage + free web search). Ask me anything!</div>
   </div>
 
   <div id="input-area">
@@ -79,25 +63,51 @@ HTML = """
   </div>
 
   <script>
+    const MODEL = "qwen3:8b";
+    const SYSTEM_PROMPT = {
+      role: "system",
+      content: "You are a helpful, concise AI assistant. Use search_web whenever you need live, recent, or factual info you aren't sure about."
+    };
+    const TOOLS = [
+      {
+        type: "function",
+        function: {
+          name: "search_web",
+          description: "Search the internet for current events, live info, or facts.",
+          parameters: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "The search query" }
+            },
+            required: ["query"]
+          }
+        }
+      }
+    ];
+
     const chat = document.getElementById("chat");
     const form = document.getElementById("form");
     const input = document.getElementById("input");
     const sendBtn = document.getElementById("send");
     const urlBar = document.getElementById("url-bar");
     const urlInput = document.getElementById("ollama-url");
-    let history = [];
 
-    urlInput.value = localStorage.getItem("ollama_url") || "";
+    let messages = [SYSTEM_PROMPT];
+    urlInput.value = localStorage.getItem("ollama_url") || "http://localhost:11434";
+
+    function getOllamaUrl() {
+      return (localStorage.getItem("ollama_url") || "http://localhost:11434").replace(/\/$/, "");
+    }
 
     function toggleUrlBar() {
       urlBar.classList.toggle("open");
     }
 
     function saveUrl() {
-      const val = urlInput.value.trim().replace(/\/$/, "");
+      const val = (urlInput.value.trim() || "http://localhost:11434").replace(/\/$/, "");
       localStorage.setItem("ollama_url", val);
       urlBar.classList.remove("open");
-      addMessage("Saved Ollama URL! Ready to chat.", "ai");
+      addMessage("Saved Ollama URL: " + val, "ai");
     }
 
     function addMessage(text, role, searches = []) {
@@ -116,8 +126,26 @@ HTML = """
     }
 
     function clearChat() {
-      history = [];
+      messages = [SYSTEM_PROMPT];
       chat.innerHTML = '<div class="msg ai">Chat cleared! Ask me anything.</div>';
+    }
+
+    async function askOllama(useTools = true) {
+      const body = {
+        model: MODEL,
+        messages: messages,
+        stream: false,
+        think: false
+      };
+      if (useTools) body.tools = TOOLS;
+
+      const res = await fetch(getOllamaUrl() + "/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) throw new Error("Ollama returned status " + res.status);
+      return await res.json();
     }
 
     form.addEventListener("submit", async (e) => {
@@ -126,29 +154,54 @@ HTML = """
       if (!text) return;
 
       addMessage(text, "user");
-      history.push({ role: "user", content: text });
+      messages.push({ role: "user", content: text });
       input.value = "";
       sendBtn.disabled = true;
 
       const loading = addMessage("Thinking...", "ai");
       loading.classList.add("thinking");
+      const searched = [];
 
       try {
-        const res = await fetch("/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            history: history.slice(-10),
-            ollama_url: localStorage.getItem("ollama_url") || ""
-          })
-        });
-        const data = await res.json();
+        let data = await askOllama(true);
+        let msg = data.message;
+        messages.push(msg);
+
+        if (msg.tool_calls && msg.tool_calls.length > 0) {
+          for (const tc of msg.tool_calls) {
+            if (tc.function && tc.function.name === "search_web") {
+              const args = typeof tc.function.arguments === "string"
+                ? JSON.parse(tc.function.arguments)
+                : tc.function.arguments;
+              const q = args.query || "";
+              searched.push(q);
+              loading.textContent = "Searching the web for: " + q + "...";
+
+              const searchRes = await fetch("/search", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query: q })
+              });
+              const searchData = await searchRes.json();
+              messages.push({ role: "tool", content: searchData.result });
+            }
+          }
+
+          loading.textContent = "Reading search results...";
+          data = await askOllama(false);
+          msg = data.message;
+          messages.push(msg);
+        }
+
         loading.remove();
-        addMessage(data.reply, "ai", data.searched || []);
-        history.push({ role: "assistant", content: data.reply });
+        addMessage(msg.content || "No response.", "ai", searched);
       } catch (err) {
         loading.remove();
-        addMessage("Error: Could not reach the server.", "ai");
+        addMessage(
+          "Could not reach Ollama at " + getOllamaUrl() +
+          ". Make sure Ollama is open, you ran `launchctl setenv OLLAMA_ORIGINS \"*\"` + restarted Ollama, and you're using Chrome/Brave/Firefox.",
+          "ai"
+        );
       } finally {
         sendBtn.disabled = false;
         input.focus();
@@ -163,41 +216,11 @@ HTML = """
 def index():
     return render_template_string(HTML)
 
-@app.route("/chat", methods=["POST"])
-def chat():
-    data = request.json or {}
-    ollama_url = (data.get("ollama_url") or os.environ.get("OLLAMA_URL") or "").strip().rstrip("/")
-    if not ollama_url:
-        return jsonify({
-            "reply": "No Ollama URL connected yet! Run the tunnel on your Mac, then click '⚙️ Ollama URL' at the top and paste the https://...trycloudflare.com link.",
-            "searched": []
-        })
-
-    client = Client(host=ollama_url)
-    history = data.get("history", [])
-    messages = [SYSTEM_PROMPT] + history
-    searched = []
-
+@app.route("/search", methods=["POST"])
+def search():
+    query = (request.json or {}).get("query", "")
     try:
-        response = client.chat(
-            model=MODEL,
-            messages=messages,
-            tools=[search_web],
-            think=False,
-        )
-        messages.append(response.message)
-
-        if response.message.tool_calls:
-            for tool in response.message.tool_calls:
-                if tool.function.name == "search_web":
-                    q = tool.function.arguments.get("query", "")
-                    searched.append(q)
-                    result = search_web(**tool.function.arguments)
-                    messages.append({"role": "tool", "content": result})
-
-            response = client.chat(model=MODEL, messages=messages, think=False)
-            messages.append(response.message)
-
-        return jsonify({"reply": response.message.content or "No response.", "searched": searched})
+        results = DDGS().text(query, max_results=3)
+        return jsonify({"result": str(results)[:2500]})
     except Exception as e:
-        return jsonify({"reply": f"Error talking to Ollama: {e}", "searched": searched})
+        return jsonify({"result": f"Search unavailable: {e}"})
