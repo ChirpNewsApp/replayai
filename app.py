@@ -13,7 +13,7 @@ app = Flask(__name__)
 
 # Polite, unique User-Agent required by Wikipedia, GitHub, and Reddit ToS
 HEADERS = {
-    "User-Agent": "ScratchBrainAI/2.0 (Educational Open-Source Bot; Vercel)"
+    "User-Agent": "ReplayAI/2.0 (Replay Development; https://www.replaygg.xyz)"
 }
 
 STOP_WORDS = {
@@ -105,7 +105,7 @@ def synthesize_answer(question: str, raw_text: str, max_sentences: int = 3) -> s
 
 # --- 3. TOS-FRIENDLY SOURCE CONNECTORS ---
 def search_weather(text: str):
-    """Official Open-Meteo Free Weather API (no key needed)."""
+    """Official Open-Meteo Free Weather API."""
     m = re.search(r"weather\s+(?:in|for|at)\s+([a-zA-Z\s,]+)", text, re.IGNORECASE)
     if not m:
         return None
@@ -204,7 +204,7 @@ def search_wiktionary(topic: str):
     return None
 
 def search_github(topic: str):
-    """Official GitHub Public Search API (no key needed for basic search)."""
+    """Official GitHub Public Search API."""
     try:
         res = requests.get(
             "https://api.github.com/search/repositories",
@@ -286,7 +286,7 @@ def search_hackernews(topic: str):
     return None
 
 def search_reddit(topic: str):
-    """Checks Reddit public JSON; falls back to web search for site:reddit.com if blocked."""
+    """Checks Reddit public JSON; falls back to open web search for site:reddit.com if blocked."""
     try:
         res = requests.get(
             "https://www.reddit.com/search.json",
@@ -313,7 +313,6 @@ def search_reddit(topic: str):
     except Exception:
         pass
 
-    # Graceful fallback if Reddit blocks cloud server IPs
     try:
         results = DDGS().text(f"site:reddit.com {topic}", max_results=3)
         if results:
@@ -325,7 +324,7 @@ def search_reddit(topic: str):
     return None
 
 def search_google_news(topic: str):
-    """Google News public RSS feed (non-commercial use)."""
+    """Google News public RSS feed."""
     try:
         res = requests.get(
             "https://news.google.com/rss/search",
@@ -428,26 +427,36 @@ def run_brain(user_msg: str):
     def time_left():
         return (time.time() - start_time) < 7.0
 
-    # Built-in conversational & utility brain
+    # Built-in Replay AI & ReplayGG knowledge
     if re.fullmatch(r"(hi|hey|hello|yo|sup|whats up|what's up)[!.\s]*", low):
         return (
-            "Hey! I'm Scratch AI—a custom brain built from scratch. Ask me about facts, live weather, "
-            "news, books, GitHub repos, Reddit discussions, coding help, or math!",
-            ["Built-in Brain"],
+            "Hey! I'm Replay AI—built from scratch by Replay Development (the makers of ReplayGG). "
+            "Ask me anything about games, tech, live weather, news, GitHub repos, Reddit discussions, math, or ReplayGG!",
+            ["Replay AI Brain"],
             [],
         )
 
-    if any(p in low for p in ["who are you", "what are you", "how do you work"]):
+    if any(p in low for p in ["replaygg", "replay gg", "replaygg.xyz", "clipping software"]):
         return (
-            "I'm a from-scratch research AI hosted on Vercel! I route your question through open, "
-            "ToS-friendly sources (Wikipedia, Wiktionary, GitHub, Stack Overflow, Hacker News, Reddit, "
-            "Google News, Google Books, Open-Meteo, arXiv, and the open web) and cite every answer.",
-            ["Built-in Brain"],
-            [],
+            "ReplayGG is free, lightweight game clipping software by Replay Development for Windows 10/11 and macOS 14+ (Apple silicon).\n"
+            "• Instant Replay (F8): Quietly buffers the last moments of your game and saves clips in under a second with hardware encoding.\n"
+            "• Unlimited Recording (F9): Streams full sessions straight to disk.\n"
+            "• Up to 4K 60fps: Choose 720p, 1080p, 1440p, or Native resolution, with custom hotkeys, a local MP4 clip library, and Discord Rich Presence.",
+            ["ReplayGG Knowledge Base"],
+            [{"name": "ReplayGG — Official Website", "url": "https://www.replaygg.xyz/"}],
+        )
+
+    if any(p in low for p in ["who are you", "what are you", "how do you work", "who made you"]):
+        return (
+            "I'm Replay AI, a custom research AI built from scratch by Replay Development (the creators of ReplayGG). "
+            "I route your questions across open, ToS-friendly sources—Wikipedia, Wiktionary, GitHub, Stack Overflow, "
+            "Hacker News, Reddit, Google News, Google Books, Open-Meteo, arXiv, and the open web—and link every source I use.",
+            ["Replay AI Brain"],
+            [{"name": "ReplayGG — replaygg.xyz", "url": "https://www.replaygg.xyz/"}],
         )
 
     if any(p in low for p in ["thank you", "thanks", "thx"]):
-        return ("You're welcome! Ask me anything else anytime.", ["Built-in Brain"], [])
+        return ("You're welcome! Hit me up anytime you need an answer.", ["Replay AI Brain"], [])
 
     if any(p in low for p in ["what time is it", "current time", "today's date", "what is the date"]):
         now = datetime.now(timezone.utc).strftime("%A, %B %d, %Y at %H:%M UTC")
@@ -502,7 +511,7 @@ def run_brain(user_msg: str):
         if wk:
             return (synthesize_answer(user_msg, wk["text"]), checked, wk["sources"])
 
-    # --- GENERAL WATERFALL (DIGS DEEPER IF NOT FOUND) ---
+    # --- GENERAL WATERFALL ---
     waterfall = [
         ("Wikipedia", lambda: search_wikipedia(topic), True),
         ("Wiktionary", lambda: search_wiktionary(topic) if len(topic.split()) <= 2 else None, True),
@@ -531,55 +540,410 @@ def run_brain(user_msg: str):
         [],
     )
 
-# --- 5. PUBLIC WEBSITE UI ---
+# --- 5. REPLAYGG-THEMED PUBLIC WEBSITE UI ---
 HTML = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Scratch AI</title>
+  <title>Replay AI · by ReplayGG</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%230d2618'/%3E%3Crect x='1' y='1' width='34' height='34' rx='9' fill='none' stroke='%2322c55e' stroke-opacity='0.45' stroke-width='1.5'/%3E%3Cpath d='M18 8.5a9.5 9.5 0 1 1-8.2 4.7' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round'/%3E%3Cpath d='M7.5 9.5v4.8h4.8' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolygon points='15.8,13.6 22.8,18 15.8,22.4' fill='%234ade80'/%3E%3C/svg%3E" />
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { background: #0f0f10; color: #ececec; display: flex; flex-direction: column; height: 100dvh; }
-    header { padding: 14px 20px; background: #18181b; border-bottom: 1px solid #27272a; display: flex; justify-content: space-between; align-items: center; }
-    header h1 { font-size: 17px; font-weight: 600; }
-    header span { font-size: 12px; color: #a1a1aa; margin-left: 8px; font-weight: 400; }
-    header button { background: #27272a; color: #d4d4d8; border: none; padding: 7px 13px; border-radius: 8px; cursor: pointer; font-size: 13px; }
-    header button:hover { background: #3f3f46; color: #fff; }
-    #chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; max-width: 820px; width: 100%; margin: 0 auto; }
-    .msg { max-width: 85%; padding: 13px 16px; border-radius: 16px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word; font-size: 15px; }
-    .user { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
-    .ai { align-self: flex-start; background: #18181b; border: 1px solid #27272a; border-bottom-left-radius: 4px; }
-    .trace { font-size: 11px; color: #a1a1aa; margin-bottom: 6px; display: block; }
-    .sources { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
-    .source-chip { font-size: 12px; color: #93c5fd; background: #1e293b; border: 1px solid #334155; padding: 4px 10px; border-radius: 99px; text-decoration: none; }
-    .source-chip:hover { background: #2563eb; color: #fff; border-color: #2563eb; }
-    .thinking { color: #a1a1aa; font-style: italic; }
-    #input-area { padding: 14px 16px; background: #18181b; border-top: 1px solid #27272a; display: flex; justify-content: center; }
-    #form { display: flex; gap: 10px; max-width: 820px; width: 100%; }
-    #input { flex: 1; padding: 12px 16px; border-radius: 12px; border: 1px solid #3f3f46; background: #0f0f10; color: #fff; font-size: 15px; outline: none; }
-    #input:focus { border-color: #2563eb; }
-    #send { padding: 12px 20px; border-radius: 12px; border: none; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
-    #send:hover { background: #1d4ed8; }
-    #send:disabled { opacity: 0.5; cursor: not-allowed; }
+    :root {
+      --bg: #09090b;
+      --surface: #111114;
+      --surface-2: #18181c;
+      --border: #232329;
+      --text: #f4f4f5;
+      --muted: #9ca3af;
+      --green: #22c55e;
+      --green-bright: #4ade80;
+      --green-dark: #16a34a;
+      --green-soft: rgba(34, 197, 94, 0.12);
+      --green-border: rgba(34, 197, 94, 0.28);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+
+    body {
+      background: radial-gradient(circle at 50% -15%, rgba(34, 197, 94, 0.13), transparent 48%), var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+    }
+
+    /* Header */
+    header {
+      padding: 13px 20px;
+      background: rgba(17, 17, 20, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .logo-wrap {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(145deg, rgba(34, 197, 94, 0.22), rgba(22, 163, 74, 0.08));
+      border: 1px solid var(--green-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 18px rgba(34, 197, 94, 0.2);
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .brand-text h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-text h1 span {
+      color: var(--green-bright);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--green-bright);
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .nav-btn {
+      background: var(--surface-2);
+      color: #d4d4d8;
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 9px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+
+    .nav-btn:hover {
+      border-color: var(--green-border);
+      color: #fff;
+      background: #1f1f25;
+    }
+
+    .nav-btn.green-link {
+      color: var(--green-bright);
+      background: var(--green-soft);
+      border-color: var(--green-border);
+    }
+
+    .nav-btn.green-link:hover {
+      background: rgba(34, 197, 94, 0.22);
+    }
+
+    /* Chat Area */
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      max-width: 840px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .hero-card {
+      background: linear-gradient(180deg, rgba(24, 24, 28, 0.9), rgba(17, 17, 20, 0.95));
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .hero-card h2 {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-card p {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .chip-btn {
+      background: var(--bg);
+      color: #d4d4d8;
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .chip-btn:hover {
+      border-color: var(--green-border);
+      color: var(--green-bright);
+      background: var(--green-soft);
+    }
+
+    .msg {
+      max-width: 85%;
+      padding: 13px 16px;
+      border-radius: 16px;
+      line-height: 1.58;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      font-size: 15px;
+    }
+
+    .user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, var(--green), var(--green-dark));
+      color: #03170a;
+      font-weight: 500;
+      border-bottom-right-radius: 4px;
+      box-shadow: 0 4px 18px rgba(34, 197, 94, 0.18);
+    }
+
+    .ai {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+
+    .trace {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 7px;
+      display: inline-block;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+
+    .sources {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .source-chip {
+      font-size: 12px;
+      color: var(--green-bright);
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+
+    .source-chip:hover {
+      background: var(--green);
+      color: #03170a;
+      font-weight: 600;
+    }
+
+    .thinking {
+      color: var(--green-bright);
+      font-style: italic;
+    }
+
+    /* Input Bar */
+    #input-area {
+      padding: 14px 16px 16px;
+      background: rgba(17, 17, 20, 0.92);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    #form {
+      display: flex;
+      gap: 10px;
+      max-width: 840px;
+      width: 100%;
+    }
+
+    #input {
+      flex: 1;
+      padding: 13px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: #fff;
+      font-size: 15px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    #input:focus {
+      border-color: var(--green);
+      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.14);
+    }
+
+    #send {
+      padding: 12px 22px;
+      border-radius: 12px;
+      border: none;
+      background: linear-gradient(135deg, var(--green), var(--green-dark));
+      color: #03170a;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+      transition: transform 0.1s ease, filter 0.15s ease;
+    }
+
+    #send:hover {
+      filter: brightness(1.08);
+    }
+
+    #send:active {
+      transform: scale(0.98);
+    }
+
+    #send:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .footer-note {
+      font-size: 11px;
+      color: #6b7280;
+    }
+
+    .footer-note a {
+      color: var(--green-bright);
+      text-decoration: none;
+    }
+
+    .footer-note a:hover {
+      text-decoration: underline;
+    }
   </style>
 </head>
 <body>
   <header>
-    <h1>Scratch AI <span>Multi-Source Brain</span></h1>
-    <button onclick="clearChat()">New Chat</button>
+    <div class="brand">
+      <div class="logo-wrap" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <path d="M12 4a8 8 0 1 1-6.9 3.95" stroke="#22c55e" stroke-width="2.3" stroke-linecap="round"/>
+          <path d="M3.6 4.6v4.1h4.1" stroke="#22c55e" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+          <polygon points="10.2,8.4 16.3,12 10.2,15.6" fill="#4ade80"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>Replay <span>AI</span></h1>
+        <span class="status-pill"><span class="status-dot"></span>READY</span>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <a class="nav-btn green-link" href="https://www.replaygg.xyz/" target="_blank" rel="noopener noreferrer">ReplayGG ↗</a>
+      <button class="nav-btn" onclick="clearChat()">New Chat</button>
+    </div>
   </header>
 
   <div id="chat">
-    <div class="msg ai">Hey! I'm a custom AI built from scratch. Ask me about facts, weather, news, books, GitHub repos, Reddit discussions, coding help, or math—I'll dig through open sources and link where I found it!</div>
+    <div class="hero-card" id="welcome-card">
+      <div class="hero-top">
+        <h2>Never miss the answer.</h2>
+      </div>
+      <p>
+        I'm <strong>Replay AI</strong>—a fast, from-scratch research brain by <strong>Replay Development</strong>.
+        Ask me about facts, live weather, news, GitHub repos, Reddit discussions, coding help, math, or <strong>ReplayGG</strong>.
+      </p>
+      <div class="suggestions">
+        <button class="chip-btn" onclick="quickAsk('What is ReplayGG?')">What is ReplayGG?</button>
+        <button class="chip-btn" onclick="quickAsk('github game engine')">GitHub game engines</button>
+        <button class="chip-btn" onclick="quickAsk('reddit best gaming mouse')">Reddit best gaming mouse</button>
+        <button class="chip-btn" onclick="quickAsk('weather in Tokyo')">Weather in Tokyo</button>
+      </div>
+    </div>
   </div>
 
   <div id="input-area">
     <form id="form">
-      <input id="input" type="text" placeholder="Ask anything (e.g. weather in Tokyo, github flask, reddit best laptop)..." autocomplete="off" required />
+      <input id="input" type="text" placeholder="Ask Replay AI anything (facts, github, reddit, weather, news)..." autocomplete="off" required />
       <button id="send" type="submit">Send</button>
     </form>
+    <div class="footer-note">
+      Replay AI · Made by Replay Development · Clip your best plays at <a href="https://www.replaygg.xyz/" target="_blank" rel="noopener noreferrer">replaygg.xyz</a>
+    </div>
   </div>
 
   <script>
@@ -613,7 +977,7 @@ HTML = """
             a.href = s.url;
             a.target = "_blank";
             a.rel = "noopener noreferrer";
-            a.textContent = "🔗 " + (s.name || "Source");
+            a.textContent = "↗ " + (s.name || "Source");
             wrap.appendChild(a);
           }
         }
@@ -626,13 +990,22 @@ HTML = """
     }
 
     function clearChat() {
-      chat.innerHTML = '<div class="msg ai">Chat cleared! Ask me anything.</div>';
+      chat.innerHTML = "";
+      addMessage("Chat cleared. Ready for your next question!", "ai");
+    }
+
+    function quickAsk(question) {
+      input.value = question;
+      form.requestSubmit();
     }
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
+
+      const welcome = document.getElementById("welcome-card");
+      if (welcome) welcome.remove();
 
       addMessage(text, "user");
       input.value = "";
